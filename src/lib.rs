@@ -11,8 +11,9 @@
 //! Location PUTs each Message as a member of the collection, named as the
 //! file family names a file (`transport::file_name`; ADR-0024, amendment
 //! 2026-12-02): the name it was received under, else its `name` pattern or
-//! the identifier. Either may instead accept clients directly
-//! through [`Session`], one client's worth of server over a [`Store`].
+//! the identifier. [`Session`] is one client's worth of server over a
+//! [`Store`], the far end a test stands up (ADR-0051); no Location accepts
+//! clients through it.
 //!
 //! **LOCK is the native claim**, ADR-0024. A `WebDAV` server grants one
 //! exclusive write lock per resource and refuses the second with 423, so a
