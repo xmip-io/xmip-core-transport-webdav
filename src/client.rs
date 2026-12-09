@@ -35,6 +35,7 @@ const LOCK: &[u8] = b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\
 <D:locktype><D:write/></D:locktype><D:owner>xmip</D:owner></D:lockinfo>";
 
 /// A client of one server, on connections kept among others.
+#[derive(Debug)]
 pub struct Client {
     endpoint: Endpoint,
     timeout: Option<Duration>,

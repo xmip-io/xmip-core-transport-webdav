@@ -79,7 +79,7 @@ use crate::locked::Locked;
 pub use xml::Member;
 
 #[cfg(feature = "default")]
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct WebDavTransport {
     collection: String,
     /// How a send names the member it puts: its Location's `name` pattern.
@@ -275,6 +275,11 @@ impl Transport for WebDavTransport {
                 Err(error) => {
                     // What was locked already is let go, not left locked.
                     for taken in arrived {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "a lock the unlock leaves lapses at its timeout, and the \
+                                      member is taken again"
+                        )]
                         let _ = taken.failed();
                     }
                     return Err(error);
@@ -356,6 +361,7 @@ impl ResourceClaim for WebDavTransport {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+    use transport::payload::edge_payloads;
     use transport::{Loopback, Taken};
     use xcore::settings::{Applies, Given};
 
@@ -679,6 +685,10 @@ mod tests {
             // Read to the end rather than closing: a reset can discard bytes
             // the peer has not read yet, and then the failure under test is a
             // dropped connection rather than the answer that is not HTTP.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the read only waits for the client to hang up, however it does"
+            )]
             let _ = std::io::Read::read_to_end(&mut reader, &mut Vec::new());
         });
         let error = WebDavTransport::new(format!("http://{address}/orders"))
@@ -689,6 +699,11 @@ mod tests {
         let (far_end, listener, address) = far_end();
         std::thread::spawn(move || {
             let mut session = far_end.accept_one(&listener).expect("accepting");
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the test holds what the client is answered; how the session ends \
+                          tells nothing more"
+            )]
             let _ = session.serve();
         });
         let near = WebDavTransport::new(format!("webdav://{address}")).timing_out_after(secs(2));
@@ -718,19 +733,6 @@ mod tests {
         assert!(arrived.origin_uri.ends_with("/probe.bin"));
         assert_eq!(pair.name(), "webdav");
         assert_eq!(pair.ceiling(), None);
-    }
-
-    /// The System Tests' edge payloads, written here so the crate does not
-    /// depend on them.
-    fn edge_payloads() -> Vec<(&'static str, Vec<u8>)> {
-        vec![
-            ("empty", Vec::new()),
-            ("one byte", vec![0x2a]),
-            ("every byte", (0..=255).collect()),
-            ("nul run", vec![0; 512]),
-            ("high bytes", vec![0xff; 512]),
-            ("crlf storm", b"\r\n".repeat(400)),
-        ]
     }
 
     #[test]

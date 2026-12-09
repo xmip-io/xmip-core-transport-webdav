@@ -27,7 +27,7 @@ use http::endpoint::Connections;
 use crate::client::Client;
 
 /// Where a locked member is, and the lock that holds it.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Locked {
     pub endpoint: Endpoint,
     pub timeout: Option<std::time::Duration>,

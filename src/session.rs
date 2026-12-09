@@ -69,6 +69,8 @@ pub enum Event {
     Refused(String, u16),
 }
 
+/// One client's connection, served over a [`Store`].
+#[derive(Debug)]
 pub struct Session {
     reader: BufReader<TcpStream>,
     writer: TcpStream,
