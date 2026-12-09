@@ -57,7 +57,7 @@ pub mod session;
 pub mod xml;
 
 #[cfg(feature = "default")]
-use std::{net::TcpListener, sync::Arc, time::Duration};
+use std::{borrow::Cow, net::TcpListener, sync::Arc, time::Duration};
 
 #[cfg(feature = "default")]
 pub use client::Client;
@@ -161,16 +161,17 @@ impl WebDavTransport {
 
     /// `target` as a full URL: as it is when it carries a scheme, else a
     /// name inside this transport's collection; the empty target, a Send
-    /// Location's, the collection itself.
-    fn resolve(&self, target: &str) -> String {
+    /// Location's, the collection itself. A full URL is borrowed; only a
+    /// name is written out.
+    fn resolve<'t>(&self, target: &'t str) -> Cow<'t, str> {
         if Target::parse(target).is_ok() {
-            target.to_string()
+            Cow::Borrowed(target)
         } else {
-            format!(
+            Cow::Owned(format!(
                 "{}/{}",
                 self.collection.trim_end_matches('/'),
                 target.trim_start_matches('/')
-            )
+            ))
         }
     }
 
@@ -275,7 +276,7 @@ impl Transport for WebDavTransport {
         let files = self
             .refused
             .sift(files, |member| &member.href, |member| member.stamp.clone());
-        let mut arrived: Vec<Arrived> = Vec::new();
+        let mut arrived: Vec<Arrived> = Vec::with_capacity(files.len().min(most));
         for member in files {
             if arrived.len() >= most {
                 break;

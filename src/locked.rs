@@ -37,8 +37,9 @@ impl Locked {
     /// The member's body, read by a GET when it is first asked for.
     #[must_use]
     pub(crate) fn body(&self) -> impl Read + Send + 'static {
-        let locked = self.clone();
-        fetched(move || locked.client.get(&locked.href))
+        // What the GET reads, and no more: the token stays with the verdict.
+        let (client, href) = (Arc::clone(&self.client), self.href.clone());
+        fetched(move || client.get(&href))
     }
 
     /// Delete it on acceptance, unlock it on refusal and on failure.

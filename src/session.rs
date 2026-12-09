@@ -166,11 +166,10 @@ impl Session {
         let refused = |status: u16| (Event::Refused(href.clone(), status), Response::new(status));
         match request.method.as_str() {
             "PROPFIND" => self.propfind(&href, request.header_value("Depth").unwrap_or("1")),
+            // Each event takes the href where its arm ends; only a refusal,
+            // which may come from any arm, copies it.
             "GET" => match self.file(&collection, &name) {
-                Some(bytes) => (
-                    Event::Got(href.clone()),
-                    carrying(Response::new(200), bytes),
-                ),
+                Some(bytes) => (Event::Got(href), carrying(Response::new(200), bytes)),
                 None => refused(404),
             },
             "PUT" => {
@@ -196,9 +195,9 @@ impl Session {
                 let files = self.store.files.get_mut(&collection);
                 if files.is_some_and(|files| files.remove(&name).is_some()) {
                     self.store.locks.remove(&href);
-                    (Event::Deleted(href.clone()), Response::new(204))
+                    (Event::Deleted(href), Response::new(204))
                 } else if self.store.files.remove(&href).is_some() {
-                    (Event::Deleted(href.clone()), Response::new(204))
+                    (Event::Deleted(href), Response::new(204))
                 } else {
                     refused(404)
                 }
@@ -208,7 +207,7 @@ impl Session {
                     return refused(405);
                 }
                 self.store.files.insert(href.clone(), BTreeMap::new());
-                (Event::Created(href.clone()), Response::new(201))
+                (Event::Created(href), Response::new(201))
             }
             "LOCK" => self.lock(&href, &collection, &name),
             "UNLOCK" => {
@@ -220,7 +219,7 @@ impl Session {
                     Some(held) if held != presented => refused(403),
                     Some(_) => {
                         self.store.locks.remove(&href);
-                        (Event::Unlocked(href.clone()), Response::new(204))
+                        (Event::Unlocked(href), Response::new(204))
                     }
                 }
             }
