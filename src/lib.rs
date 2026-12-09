@@ -357,15 +357,15 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use transport::{Loopback, Taken};
-    use xcore::settings::{Applies, Given};
+    use xcore::settings::{Applies, Given, given};
 
     #[test]
     fn webdav_declares_its_settings_and_reads_through_them() {
-        assert_eq!(WebDavTransport::SETTINGS.problems(), Vec::<String>::new());
-        let given = [("timeout".to_string(), Given::Text("30s".to_string()))];
+        WebDavTransport::SETTINGS.assert_sound();
+        let settings = [given("timeout", "30s")];
         let address = "webdav://dav.example:8080/orders";
-        let built =
-            <WebDavTransport as Configured>::open(address, Applies::Send, &given).expect("built");
+        let built = <WebDavTransport as Configured>::open(address, Applies::Send, &settings)
+            .expect("built");
         let collection = Endpoint::parse_under(&built.collection, &SCHEMES).expect("read");
         assert_eq!(
             (collection.secure(), collection.address()),
@@ -373,8 +373,8 @@ mod tests {
         );
         assert_eq!(built.timeout, Some(secs(30)));
         assert_eq!(built.lock_timeout, LOCK_TIMEOUT, "the default");
-        let given = [("lock_timeout".to_string(), Given::Text("90s".to_string()))];
-        let built = <WebDavTransport as Configured>::open(address, Applies::Receive, &given)
+        let settings = [given("lock_timeout", "90s")];
+        let built = <WebDavTransport as Configured>::open(address, Applies::Receive, &settings)
             .expect("built");
         assert_eq!(built.lock_timeout, secs(90));
         let unknown = [("depth".to_string(), Given::Integer(1))];
@@ -462,10 +462,7 @@ mod tests {
     fn each_message_is_put_under_its_own_name_in_the_collection() {
         use transport::file_name::received_as;
         let (far_end, listener, address) = far_end();
-        let given = [(
-            "name".to_string(),
-            Given::Text("order-{message}.edi".to_string()),
-        )];
+        let given = [given("name", "order-{message}.edi")];
         let location = format!("webdav://{address}/orders");
         let near = <WebDavTransport as Configured>::open(&location, Applies::Send, &given)
             .expect("built")
