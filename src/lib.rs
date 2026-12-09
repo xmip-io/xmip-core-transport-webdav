@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 // The far end's multistatus and lock replies are wire input: arithmetic and
 // indexing on them are checked.
-#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! Streams that arrive as files in a `WebDAV` collection. One file is one
 //! Stream, its URL kept beside it.
