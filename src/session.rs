@@ -9,6 +9,7 @@
 //! A Location talks to a real server through [`crate::Client`].
 
 use std::collections::BTreeMap;
+use std::fmt::NumBuffer;
 use std::hash::{DefaultHasher, Hasher};
 use std::io::BufReader;
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -34,11 +35,11 @@ pub struct Store {
 
 impl Store {
     /// Put `bytes` as `name` in `collection`, creating the collection.
-    pub fn insert(&mut self, collection: &str, name: &str, bytes: &[u8]) {
+    pub fn insert(&mut self, collection: &str, name: &str, bytes: impl Into<Vec<u8>>) {
         self.files
             .entry(collection.trim_end_matches('/').to_string())
             .or_default()
-            .insert(name.to_string(), bytes.to_vec());
+            .insert(name.to_string(), bytes.into());
     }
 
     /// The files in `collection`, or none where it does not exist.
@@ -152,13 +153,13 @@ impl Session {
         let Some(request) = net::http::read_request(&mut self.reader)? else {
             return Ok(None);
         };
-        let (event, response) = self.answer(&request);
+        let (event, response) = self.answer(request);
         let response = response.header("Connection", "keep-alive");
         net::http::write_response(&mut self.writer, &response)?;
         Ok(Some(event))
     }
 
-    fn answer(&mut self, request: &Request) -> (Event, Response) {
+    fn answer(&mut self, request: Request) -> (Event, Response) {
         let href = request.path.trim_end_matches('/').to_string();
         let (collection, name) = href.rsplit_once('/').unwrap_or(("", ""));
         let (collection, name) = (collection.to_string(), name.to_string());
@@ -166,26 +167,30 @@ impl Session {
         match request.method.as_str() {
             "PROPFIND" => self.propfind(&href, request.header_value("Depth").unwrap_or("1")),
             "GET" => match self.file(&collection, &name) {
-                Some(bytes) => (Event::Got(href.clone()), Response::new(200).body(&bytes)),
+                Some(bytes) => (
+                    Event::Got(href.clone()),
+                    carrying(Response::new(200), bytes),
+                ),
                 None => refused(404),
             },
             "PUT" => {
                 if !self.store.files.contains_key(&collection) {
                     return refused(409);
                 }
-                if !self.may_write(&href, request) {
+                if !self.may_write(&href, &request) {
                     return refused(423);
                 }
                 let existed = self.file(&collection, &name).is_some();
-                self.store.insert(&collection, &name, &request.body);
                 let origin = format!("webdav://{}{href}", self.peer);
+                let put = Taken::new(origin, request.body.clone());
+                self.store.insert(&collection, &name, request.body);
                 (
-                    Event::Put(Taken::new(origin, request.body.clone())),
+                    Event::Put(put),
                     Response::new(if existed { 204 } else { 201 }),
                 )
             }
             "DELETE" => {
-                if !self.may_write(&href, request) {
+                if !self.may_write(&href, &request) {
                     return refused(423);
                 }
                 let files = self.store.files.get_mut(&collection);
@@ -237,12 +242,14 @@ impl Session {
     }
 
     fn propfind(&self, href: &str, depth: &str) -> (Event, Response) {
-        let mut entries = Vec::new();
+        let mut body = String::from(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:multistatus xmlns:D=\"DAV:\">",
+        );
         if let Some(files) = self.store.files.get(href) {
-            entries.push(self.entry(&format!("{href}/"), None));
+            self.entry(&mut body, &format!("{href}/"), None);
             if depth != "0" {
                 for (name, bytes) in files {
-                    entries.push(self.entry(&format!("{href}/{name}"), Some(bytes)));
+                    self.entry(&mut body, &format!("{href}/{name}"), Some(bytes));
                 }
             }
         } else {
@@ -250,46 +257,39 @@ impl Session {
             let Some(bytes) = self.file(collection, name) else {
                 return (Event::Refused(href.to_string(), 404), Response::new(404));
             };
-            entries.push(self.entry(href, Some(&bytes)));
+            self.entry(&mut body, href, Some(&bytes));
         }
-        let body = format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\
-             <D:multistatus xmlns:D=\"DAV:\">{}</D:multistatus>",
-            entries.concat()
-        );
+        body.push_str("</D:multistatus>");
+        let response = Response::new(207).header("Content-Type", "application/xml; charset=utf-8");
         (
             Event::Listed(href.to_string()),
-            Response::new(207)
-                .header("Content-Type", "application/xml; charset=utf-8")
-                .body(body.as_bytes()),
+            carrying(response, body.into_bytes()),
         )
     }
 
-    /// One `response` of a multistatus: a collection where `file` is
-    /// `None`, else a file of those bytes with its `getetag` and
-    /// `getcontentlength`.
-    fn entry(&self, href: &str, file: Option<&[u8]>) -> String {
-        let kind = match file {
-            None => "<D:resourcetype><D:collection/></D:resourcetype>".to_string(),
-            Some(bytes) => format!(
-                "<D:resourcetype/><D:getetag>{}</D:getetag>\
-                 <D:getcontentlength>{}</D:getcontentlength>",
-                escape(&etag(bytes)),
-                bytes.len()
-            ),
-        };
-        let lock = self
-            .store
-            .locks
-            .get(href.trim_end_matches('/'))
-            .map_or_default(|token| {
-                format!("<D:lockdiscovery>{}</D:lockdiscovery>", active_lock(token))
-            });
-        format!(
-            "<D:response><D:href>{}</D:href><D:propstat><D:prop>{kind}{lock}</D:prop>\
-             <D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>",
-            escape(href)
-        )
+    /// One `response` of a multistatus written at the end of `out`: a
+    /// collection where `file` is `None`, else a file of those bytes with
+    /// its `getetag` and `getcontentlength`.
+    fn entry(&self, out: &mut String, href: &str, file: Option<&[u8]>) {
+        out.push_str("<D:response><D:href>");
+        out.push_str(&escape(href));
+        out.push_str("</D:href><D:propstat><D:prop>");
+        match file {
+            None => out.push_str("<D:resourcetype><D:collection/></D:resourcetype>"),
+            Some(bytes) => {
+                out.push_str("<D:resourcetype/><D:getetag>");
+                out.push_str(&escape(&etag(bytes)));
+                out.push_str("</D:getetag><D:getcontentlength>");
+                out.push_str(bytes.len().format_into(&mut NumBuffer::new()));
+                out.push_str("</D:getcontentlength>");
+            }
+        }
+        if let Some(token) = self.store.locks.get(href.trim_end_matches('/')) {
+            out.push_str("<D:lockdiscovery>");
+            active_lock(out, token);
+            out.push_str("</D:lockdiscovery>");
+        }
+        out.push_str("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>");
     }
 
     fn lock(&mut self, href: &str, collection: &str, name: &str) -> (Event, Response) {
@@ -299,22 +299,30 @@ impl Session {
         if self.store.locks.contains_key(href) {
             return (Event::Refused(href.to_string(), 423), Response::new(423));
         }
-        self.store.next_token += 1;
+        // A token is unique among the locks held: past 2^64 locks the count
+        // wraps to one given back long since.
+        self.store.next_token = self.store.next_token.wrapping_add(1);
         let token = format!("opaquelocktoken:xmip-{}", self.store.next_token);
         self.store.locks.insert(href.to_string(), token.clone());
-        let body = format!(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:prop xmlns:D=\"DAV:\">\
-             <D:lockdiscovery>{}</D:lockdiscovery></D:prop>",
-            active_lock(&token)
+        let mut body = String::from(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:prop xmlns:D=\"DAV:\"><D:lockdiscovery>",
         );
+        active_lock(&mut body, &token);
+        body.push_str("</D:lockdiscovery></D:prop>");
+        let response = Response::new(200)
+            .header("Lock-Token", &format!("<{token}>"))
+            .header("Content-Type", "application/xml; charset=utf-8");
         (
-            Event::Locked(href.to_string(), token.clone()),
-            Response::new(200)
-                .header("Lock-Token", &format!("<{token}>"))
-                .header("Content-Type", "application/xml; charset=utf-8")
-                .body(body.as_bytes()),
+            Event::Locked(href.to_string(), token),
+            carrying(response, body.into_bytes()),
         )
     }
+}
+
+/// `response` with `body` as its body, handed over rather than copied.
+fn carrying(mut response: Response, body: Vec<u8>) -> Response {
+    response.body = body;
+    response
 }
 
 /// A strong entity tag for `bytes`: another whenever a file is written
@@ -325,12 +333,13 @@ fn etag(bytes: &[u8]) -> String {
     format!("\"{}-{:016x}\"", bytes.len(), hasher.finish())
 }
 
-fn active_lock(token: &str) -> String {
-    format!(
+/// The active lock `token` names, written at the end of `out`.
+fn active_lock(out: &mut String, token: &str) {
+    out.push_str(
         "<D:activelock><D:locktype><D:write/></D:locktype>\
          <D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth>\
-         <D:timeout>Second-600</D:timeout>\
-         <D:locktoken><D:href>{}</D:href></D:locktoken></D:activelock>",
-        escape(token)
-    )
+         <D:timeout>Second-600</D:timeout><D:locktoken><D:href>",
+    );
+    out.push_str(&escape(token));
+    out.push_str("</D:href></D:locktoken></D:activelock>");
 }

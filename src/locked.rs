@@ -16,46 +16,39 @@
 //! `lock_timeout` setting), then is taken again.
 
 use std::io::Read;
+use std::sync::Arc;
 
-use net::Endpoint;
 use transport::body::fetched;
 use transport::error::Result;
 use transport::{Acknowledgement, Verdict};
-
-use http::endpoint::Connections;
 
 use crate::client::Client;
 
 /// Where a locked member is, and the lock that holds it.
 #[derive(Clone, Debug)]
-pub struct Locked {
-    pub endpoint: Endpoint,
-    pub timeout: Option<std::time::Duration>,
-    pub connections: Connections,
-    pub href: String,
-    pub token: String,
+pub(crate) struct Locked {
+    /// The receive's client, shared by every member it locked.
+    pub(crate) client: Arc<Client>,
+    pub(crate) href: String,
+    pub(crate) token: String,
 }
 
 impl Locked {
-    fn client(&self) -> Client {
-        Client::over(&self.endpoint, self.timeout, self.connections.clone())
-    }
-
     /// The member's body, read by a GET when it is first asked for.
     #[must_use]
-    pub fn body(&self) -> impl Read + Send + 'static {
+    pub(crate) fn body(&self) -> impl Read + Send + 'static {
         let locked = self.clone();
-        fetched(move || locked.client().get(&locked.href))
+        fetched(move || locked.client.get(&locked.href))
     }
 
     /// Delete it on acceptance, unlock it on refusal and on failure.
     #[must_use]
-    pub fn acknowledgement(self) -> Acknowledgement {
+    pub(crate) fn acknowledgement(self) -> Acknowledgement {
         Acknowledgement::deferred(move |verdict| self.told(verdict))
     }
 
     fn told(&self, verdict: Verdict) -> Result<()> {
-        let mut client = self.client();
+        let client = &self.client;
         match verdict {
             Verdict::Accepted => client.delete_held(&self.href, &self.token),
             Verdict::Refused(_) | Verdict::Failed => client.unlock(&self.href, &self.token),

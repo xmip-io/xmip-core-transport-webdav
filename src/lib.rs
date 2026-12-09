@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// The far end's multistatus and lock replies are wire input: arithmetic and
+// indexing on them are checked.
+#![warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 //! Streams that arrive as files in a `WebDAV` collection. One file is one
 //! Stream, its URL kept beside it.
@@ -51,7 +54,7 @@ pub mod session;
 pub mod xml;
 
 #[cfg(feature = "default")]
-use std::{net::TcpListener, time::Duration};
+use std::{net::TcpListener, sync::Arc, time::Duration};
 
 #[cfg(feature = "default")]
 pub use client::Client;
@@ -127,7 +130,7 @@ impl WebDavTransport {
     pub fn connect(&self) -> Result<Client> {
         let endpoint = Endpoint::parse_under(&self.collection, &SCHEMES)?;
         Ok(Client::over(
-            &endpoint,
+            endpoint,
             self.timeout,
             self.connections.clone(),
         ))
@@ -172,8 +175,9 @@ impl WebDavTransport {
     /// and the path there.
     fn open(&self, url: &str) -> Result<(Client, String)> {
         let endpoint = Endpoint::parse_under(url, &SCHEMES)?;
-        let client = Client::over(&endpoint, self.timeout, self.connections.clone());
-        Ok((client, endpoint.path().to_string()))
+        let path = endpoint.path().to_string();
+        let client = Client::over(endpoint, self.timeout, self.connections.clone());
+        Ok((client, path))
     }
 }
 
@@ -206,7 +210,7 @@ impl Configured for WebDavTransport {
 
     /// The connections its clients share, an HTTP/2 one's frames in a span
     /// counted on `clock`, its node's (ADR-0068, amendment 2026-11-16).
-    fn timed_by(mut self, clock: &std::sync::Arc<dyn xcore::Clock>) -> Self {
+    fn timed_by(mut self, clock: &Arc<dyn xcore::Clock>) -> Self {
         self.connections = self.connections.timed_by(clock);
         self
     }
@@ -251,7 +255,12 @@ impl Transport for WebDavTransport {
     fn receive_up_to(&self, most: usize) -> Result<Vec<Arrived>> {
         let endpoint = Endpoint::parse_under(&self.collection, &SCHEMES)?;
         let path = endpoint.path().to_string();
-        let mut client = Client::over(&endpoint, self.timeout, self.connections.clone());
+        // One client for the receive, shared by every member it locks.
+        let client = Arc::new(Client::over(
+            endpoint,
+            self.timeout,
+            self.connections.clone(),
+        ));
         let files: Vec<Member> = client
             .list(&path)?
             .into_iter()
@@ -287,9 +296,7 @@ impl Transport for WebDavTransport {
             };
             let origin = format!("webdav://{}{}", client.authority(), member.href);
             let locked = Locked {
-                endpoint: endpoint.clone(),
-                timeout: self.timeout,
-                connections: self.connections.clone(),
+                client: Arc::clone(&client),
                 href: member.href.clone(),
                 token,
             };
@@ -324,7 +331,7 @@ impl Transport for WebDavTransport {
         let path = codec::percent::decode(named.path());
         let member = self.naming.placed(&outgoing, &path, "", &url)?;
         let url = format!("{}/{}", named.root(), codec::percent::encode(&member, true));
-        let (mut client, path) = self.open(&url)?;
+        let (client, path) = self.open(&url)?;
         client.put(&path, &outgoing)
     }
 
@@ -337,7 +344,7 @@ impl Transport for WebDavTransport {
 impl ResourceClaim for WebDavTransport {
     /// Whether the member is there and nobody reports a lock on it.
     fn is_available(&self, artifact: &Artifact) -> Result<bool> {
-        let (mut client, path) = self.open(&self.resolve(artifact.address()))?;
+        let (client, path) = self.open(&self.resolve(artifact.address()))?;
         Ok(client
             .find(&path)?
             .is_some_and(|member| !member.locked && !member.collection))
@@ -345,14 +352,14 @@ impl ResourceClaim for WebDavTransport {
 
     /// LOCK it; the lock token is the claim token.
     fn claim(&self, artifact: &Artifact) -> Result<Claimed> {
-        let (mut client, path) = self.open(&self.resolve(artifact.address()))?;
+        let (client, path) = self.open(&self.resolve(artifact.address()))?;
         let token = client.lock(&path, self.lock_timeout)?;
         Ok(Claimed::new(artifact.clone(), token))
     }
 
     /// UNLOCK it with the token the claim carried.
     fn release(&self, claimed: Claimed) -> Result<()> {
-        let (mut client, path) = self.open(&self.resolve(claimed.artifact.address()))?;
+        let (client, path) = self.open(&self.resolve(claimed.artifact.address()))?;
         client.unlock(&path, &claimed.token)
     }
 }
@@ -360,6 +367,7 @@ impl ResourceClaim for WebDavTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
     use std::collections::BTreeMap;
     use transport::payload::edge_payloads;
     use transport::{Loopback, Taken};
@@ -410,7 +418,7 @@ mod tests {
                 .timing_out_after(secs(2));
             near.send("1.edi", b"UNA:+.? '")?;
             near.send(&format!("http://{address}/orders/2.edi"), b"")?;
-            assert!(near.send("orders/", b"x").is_err(), "a collection");
+            assert_matches!(near.send("orders/", b"x"), Err(_), "a collection");
             let mut arrived = near.receive()?;
             arrived.sort_by(|a, b| a.origin_uri.cmp(&b.origin_uri));
             let taken = arrived
@@ -449,11 +457,13 @@ mod tests {
         );
         let (arrived, opened) = sender.join().expect("thread").expect("round trip");
         assert_eq!(opened, 1);
-        assert_eq!(arrived.len(), 2);
-        assert_eq!(arrived[0].bytes, b"UNA:+.? '");
-        assert!(arrived[0].origin_uri.starts_with("webdav://127.0.0.1:"));
-        assert!(arrived[0].origin_uri.ends_with("/orders/1.edi"));
-        assert!(arrived[1].origin_uri.ends_with("/orders/2.edi"));
+        let [first, second] = arrived.as_slice() else {
+            panic!("two arrivals: {arrived:?}");
+        };
+        assert_eq!(first.bytes, b"UNA:+.? '");
+        assert!(first.origin_uri.starts_with("webdav://127.0.0.1:"));
+        assert!(first.origin_uri.ends_with("/orders/1.edi"));
+        assert!(second.origin_uri.ends_with("/orders/2.edi"));
         assert!(session.store().files_in("/orders").expect("c").is_empty());
         assert!(session.store().locks.is_empty(), "every lock given back");
     }
@@ -623,9 +633,9 @@ mod tests {
             let second = near.claim(&artifact).expect_err("held");
             assert!(second.retryable, "somebody holds it now and will let go");
             assert!(!near.is_available(&artifact)?);
-            let mut client = near.connect()?;
-            assert!(client.delete("/orders/1.edi").is_err(), "locked");
-            assert!(client.unlock("/orders/1.edi", "wrong").is_err());
+            let client = near.connect()?;
+            assert_matches!(client.delete("/orders/1.edi"), Err(_), "locked");
+            assert_matches!(client.unlock("/orders/1.edi", "wrong"), Err(_));
             drop(client);
             near.release(claimed)?;
             assert!(near.is_available(&artifact)?);
@@ -707,21 +717,24 @@ mod tests {
             let _ = session.serve();
         });
         let near = WebDavTransport::new(format!("webdav://{address}")).timing_out_after(secs(2));
-        let mut client = near.connect().expect("connecting");
+        let client = near.connect().expect("connecting");
         client.mkcol("/new").expect("created");
-        assert!(client.mkcol("/new").is_err(), "twice");
-        assert!(client.get("/new/none").is_err(), "not there");
-        assert!(
-            client.lock("/new/none", LOCK_TIMEOUT).is_err(),
+        assert_matches!(client.mkcol("/new"), Err(_), "twice");
+        assert_matches!(client.get("/new/none"), Err(_), "not there");
+        assert_matches!(
+            client.lock("/new/none", LOCK_TIMEOUT),
+            Err(_),
             "nothing to lock"
         );
         client
             .put("/new/a.txt", &transport::Outgoing::held(b"a"))
             .expect("stored");
         let members = client.list("/new").expect("listed");
-        assert_eq!(members.len(), 2);
-        assert!(members[0].collection);
-        assert_eq!(members[1].href, "/new/a.txt");
+        let [collection, file] = members.as_slice() else {
+            panic!("the collection and its file: {members:?}");
+        };
+        assert!(collection.collection);
+        assert_eq!(file.href, "/new/a.txt");
     }
 
     #[test]
@@ -739,7 +752,7 @@ mod tests {
     fn the_loopback_returns_the_edge_payloads_whole() {
         let pair = WebDavTransport::loopback();
         for (name, payload) in edge_payloads() {
-            assert!(pair.refuses(&payload).is_none(), "{name}");
+            assert_matches!(pair.refuses(&payload), None, "{name}");
             let arrived = pair.round(&payload).expect(name);
             assert_eq!(arrived.bytes, payload, "{name}");
         }
