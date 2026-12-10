@@ -29,19 +29,23 @@ pub struct Member {
 ///
 /// An href holds an entity XML does not define.
 pub fn members(xml: &str) -> Result<Vec<Member>> {
-    let mut members = Vec::new();
-    for response in elements(xml, "response") {
-        let response = response.content();
-        if let Some(href) = content(response, "href") {
-            members.push(Member {
-                href: codec::xml::unescape(href.trim())?,
-                collection: has(response, "collection"),
-                locked: has(response, "activelock"),
-                stamp: stamp(response)?,
-            });
-        }
-    }
-    Ok(members)
+    elements(xml, "response")
+        .filter_map(|response| {
+            let response = response.content();
+            let href = content(response, "href")?;
+            Some(member(response, href))
+        })
+        .collect()
+}
+
+/// The member one `<D:response>` lists under `href`.
+fn member(response: &str, href: &str) -> Result<Member> {
+    Ok(Member {
+        href: codec::xml::unescape(href.trim())?,
+        collection: has(response, "collection"),
+        locked: has(response, "activelock"),
+        stamp: stamp(response)?,
+    })
 }
 
 /// A member's `getetag`, or else its `getlastmodified` and
@@ -49,7 +53,7 @@ pub fn members(xml: &str) -> Result<Vec<Member>> {
 fn stamp(response: &str) -> Result<Option<String>> {
     let read = |name| -> Result<Option<String>> {
         Ok(text(response, name)?
-            .map(|value| value.trim().to_string())
+            .map(trimmed)
             .filter(|value| !value.is_empty()))
     };
     if let Some(tag) = read("getetag")? {
@@ -58,13 +62,24 @@ fn stamp(response: &str) -> Result<Option<String>> {
     Ok(
         match (read("getlastmodified")?, read("getcontentlength")?) {
             (None, None) => None,
-            (modified, length) => Some(format!(
-                "{} {}",
-                modified.unwrap_or_default(),
-                length.unwrap_or_default()
-            )),
+            (modified, length) => {
+                let mut stamp = modified.unwrap_or_default();
+                stamp.push(' ');
+                stamp.push_str(length.as_deref().unwrap_or_default());
+                Some(stamp)
+            }
         },
     )
+}
+
+/// `value` with the white space about it taken off, in place.
+fn trimmed(mut value: String) -> String {
+    value.truncate(value.trim_end().len());
+    // Its end trimmed, a value of white space alone is empty now: it starts
+    // at 0.
+    let start = value.find(|c: char| !c.is_whitespace()).unwrap_or_default();
+    value.drain(..start);
+    value
 }
 
 /// The lock token a LOCK response carries: `<D:locktoken><D:href>`.
@@ -87,6 +102,7 @@ fn has(xml: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn a_multistatus_yields_its_members_and_a_lock_its_token() {
@@ -101,18 +117,20 @@ mod tests {
               <getlastmodified>Sun, 04 Oct 2026 08:00:00 GMT</getlastmodified>
               <getcontentlength>12</getcontentlength>
               </prop></propstat></response></D:multistatus>"#;
-        let members = super::members(xml).expect("read");
-        assert_eq!(members.len(), 3);
-        assert!(members[0].collection);
-        assert_eq!(members[1].href, "/orders/a&b.edi");
-        assert!(!members[1].collection);
-        assert!(members[1].locked);
-        assert!(!members[2].locked);
-        assert_eq!(members[2].href, "/orders/2.edi");
-        assert_eq!(members[0].stamp, None);
-        assert_eq!(members[1].stamp.as_deref(), Some("\"7\""), "the ETag first");
+        let members = members(xml).expect("read");
+        let [collection, locked, written] = members.as_slice() else {
+            panic!("three members: {members:?}");
+        };
+        assert!(collection.collection);
+        assert_eq!(locked.href, "/orders/a&b.edi");
+        assert!(!locked.collection);
+        assert!(locked.locked);
+        assert!(!written.locked);
+        assert_eq!(written.href, "/orders/2.edi");
+        assert_eq!(collection.stamp, None);
+        assert_eq!(locked.stamp.as_deref(), Some("\"7\""), "the ETag first");
         assert_eq!(
-            members[2].stamp.as_deref(),
+            written.stamp.as_deref(),
             Some("Sun, 04 Oct 2026 08:00:00 GMT 12"),
             "else when it was written, and how long it is"
         );
@@ -123,7 +141,7 @@ mod tests {
             lock_token(lock).expect("read").as_deref(),
             Some("opaquelocktoken:7")
         );
-        assert!(lock_token("<D:prop/>").expect("read").is_none());
+        assert_matches!(lock_token("<D:prop/>"), Ok(None));
         assert!(
             super::members("<D:multistatus><D:response>")
                 .expect("read")

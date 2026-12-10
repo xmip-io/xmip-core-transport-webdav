@@ -7,7 +7,7 @@ use xcore::settings::{Applies, Fixed, Kind, Presence, Setting, Settings};
 
 /// How long a lock is asked to hold where `lock_timeout` is left out: ten
 /// minutes, longer than any receive cycle should take.
-pub const LOCK_TIMEOUT: Duration = Duration::from_secs(600);
+pub const LOCK_TIMEOUT: Duration = Duration::from_mins(10);
 
 /// Every setting a Location takes beyond its address, the collection's
 /// URL, `webdav://host:port/orders`: the collection a Receive Location

@@ -35,6 +35,7 @@ const LOCK: &[u8] = b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\
 <D:locktype><D:write/></D:locktype><D:owner>xmip</D:owner></D:lockinfo>";
 
 /// A client of one server, on connections kept among others.
+#[derive(Debug)]
 pub struct Client {
     endpoint: Endpoint,
     timeout: Option<Duration>,
@@ -50,12 +51,12 @@ impl Client {
     /// every technology riding on HTTP connects by, and so by the estate's
     /// one TLS (ADR-0033). Until 2026-09-23 this refused them.
     #[must_use]
-    pub fn over(endpoint: &Endpoint, timeout: Option<Duration>, connections: Connections) -> Self {
+    pub fn over(endpoint: Endpoint, timeout: Option<Duration>, connections: Connections) -> Self {
         Self {
-            endpoint: endpoint.clone(),
+            authority: endpoint.authority(),
+            endpoint,
             timeout,
             connections,
-            authority: endpoint.authority(),
         }
     }
 
@@ -71,14 +72,14 @@ impl Client {
     /// Where the server could not be reached, the target asks for TLS this
     /// build has no `tls` feature for, the connection broke, or the answer
     /// was not HTTP.
-    pub fn exchange(&mut self, request: &Request) -> Result<Response> {
+    pub fn exchange(&self, request: &Request) -> Result<Response> {
         let held = Outgoing::held(&request.body);
         self.exchange_from(request, &held)
     }
 
     /// One request's head, its body `body` written as it is read, and its
     /// response, whatever the status.
-    fn exchange_from(&mut self, request: &Request, body: &dyn Body) -> Result<Response> {
+    fn exchange_from(&self, request: &Request, body: &dyn Body) -> Result<Response> {
         let request = request.clone().header("Host", &self.authority);
         let offer = Offer::Http11;
         self.connections
@@ -86,7 +87,7 @@ impl Client {
     }
 
     /// One request that must succeed.
-    fn expect_ok(&mut self, request: &Request) -> Result<Response> {
+    fn expect_ok(&self, request: &Request) -> Result<Response> {
         judged(self.exchange(request)?)
     }
 
@@ -95,7 +96,7 @@ impl Client {
     ///
     /// # Errors
     /// Where the collection is not there or the server refused.
-    pub fn list(&mut self, collection: &str) -> Result<Vec<Member>> {
+    pub fn list(&self, collection: &str) -> Result<Vec<Member>> {
         self.propfind(collection, "1")
     }
 
@@ -104,7 +105,7 @@ impl Client {
     ///
     /// # Errors
     /// Where the server refused for any reason other than 404.
-    pub fn find(&mut self, href: &str) -> Result<Option<Member>> {
+    pub fn find(&self, href: &str) -> Result<Option<Member>> {
         let request = Request::new("PROPFIND", href)
             .header("Depth", "0")
             .header("Content-Type", "application/xml")
@@ -118,7 +119,7 @@ impl Client {
         Ok(xml::members(&text)?.into_iter().next().map(relative))
     }
 
-    fn propfind(&mut self, href: &str, depth: &str) -> Result<Vec<Member>> {
+    fn propfind(&self, href: &str, depth: &str) -> Result<Vec<Member>> {
         let request = Request::new("PROPFIND", href)
             .header("Depth", depth)
             .header("Content-Type", "application/xml")
@@ -132,7 +133,7 @@ impl Client {
     ///
     /// # Errors
     /// Where it is not there or the server refused.
-    pub fn get(&mut self, href: &str) -> Result<Vec<u8>> {
+    pub fn get(&self, href: &str) -> Result<Vec<u8>> {
         Ok(self.expect_ok(&Request::new("GET", href))?.body)
     }
 
@@ -141,7 +142,7 @@ impl Client {
     /// # Errors
     /// Where the collection is not there, somebody holds a lock on it, the
     /// server refused, or `body` could not be read.
-    pub fn put(&mut self, href: &str, body: &dyn Body) -> Result<()> {
+    pub fn put(&self, href: &str, body: &dyn Body) -> Result<()> {
         let request = Request::new("PUT", href).header("Content-Type", "application/octet-stream");
         judged(self.exchange_from(&request, body)?).map(|_| ())
     }
@@ -151,7 +152,7 @@ impl Client {
     /// # Errors
     /// Where it is not there, somebody holds a lock on it, or the server
     /// refused.
-    pub fn delete(&mut self, href: &str) -> Result<()> {
+    pub fn delete(&self, href: &str) -> Result<()> {
         self.expect_ok(&Request::new("DELETE", href)).map(|_| ())
     }
 
@@ -159,7 +160,7 @@ impl Client {
     ///
     /// # Errors
     /// As [`Self::delete`].
-    pub fn delete_held(&mut self, href: &str, token: &str) -> Result<()> {
+    pub fn delete_held(&self, href: &str, token: &str) -> Result<()> {
         let request = Request::new("DELETE", href).header("If", &format!("(<{token}>)"));
         self.expect_ok(&request).map(|_| ())
     }
@@ -168,7 +169,7 @@ impl Client {
     ///
     /// # Errors
     /// Where it already exists or the server refused.
-    pub fn mkcol(&mut self, href: &str) -> Result<()> {
+    pub fn mkcol(&self, href: &str) -> Result<()> {
         self.expect_ok(&Request::new("MKCOL", href)).map(|_| ())
     }
 
@@ -180,7 +181,7 @@ impl Client {
     /// # Errors
     /// Where somebody else holds it — 423, retryable — or the server
     /// refused, or answered without a token.
-    pub fn lock(&mut self, href: &str, held: Duration) -> Result<String> {
+    pub fn lock(&self, href: &str, held: Duration) -> Result<String> {
         let request = Request::new("LOCK", href)
             .header("Timeout", &format!("Second-{}", held.as_secs().max(1)))
             .header("Content-Type", "application/xml")
@@ -201,7 +202,7 @@ impl Client {
     /// # Errors
     /// Where the server refused: the token is not the lock's, or there is
     /// no lock.
-    pub fn unlock(&mut self, href: &str, token: &str) -> Result<()> {
+    pub fn unlock(&self, href: &str, token: &str) -> Result<()> {
         let request = Request::new("UNLOCK", href).header("Lock-Token", &format!("<{token}>"));
         self.expect_ok(&request).map(|_| ())
     }
@@ -229,10 +230,11 @@ fn relative(mut member: Member) -> Member {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn a_lock_is_worth_waiting_for_and_a_missing_member_is_not() {
-        assert!(judged(Response::new(207)).is_ok());
+        assert_matches!(judged(Response::new(207)), Ok(_));
         let locked = judged(Response::new(423)).expect_err("locked");
         assert!(locked.retryable);
         assert_eq!(locked.message, "the WebDAV server answered 423 Locked");
@@ -263,7 +265,7 @@ mod tests {
         // Nothing listens on port 1, so the connection fails where a TLS
         // build reaches: at the socket, not at a refusal of its own.
         let endpoint = Endpoint::parse("https://127.0.0.1:1/x").expect("parsed");
-        let error = Client::over(&endpoint, None, Connections::new())
+        let error = Client::over(endpoint, None, Connections::new())
             .list("/x")
             .expect_err("nothing there");
 
