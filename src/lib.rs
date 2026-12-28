@@ -323,6 +323,10 @@ impl Transport for WebDavTransport {
         )
     }
 
+    fn taking(&self) -> transport::Taking {
+        transport::Taking::Whole("a resource is got whole by its first read")
+    }
+
     /// One member, named as the Message says ([`Naming::placed`]) in the
     /// collection, or in the one a target names; the name a test or a tool
     /// gave, where it sent bytes it holds. The path is read decoded and
