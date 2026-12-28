@@ -27,23 +27,25 @@ pub struct Member {
 ///
 /// # Errors
 ///
-/// An href holds an entity XML does not define.
+/// An href holds an entity XML does not define, or the body is broken or
+/// cut short.
 pub fn members(xml: &str) -> Result<Vec<Member>> {
-    elements(xml, "response")
-        .filter_map(|response| {
-            let response = response.content();
-            let href = content(response, "href")?;
-            Some(member(response, href))
-        })
-        .collect()
+    let mut members = Vec::new();
+    for response in elements(xml, "response") {
+        let response = response?.content();
+        if let Some(href) = content(response, "href")? {
+            members.push(member(response, href)?);
+        }
+    }
+    Ok(members)
 }
 
 /// The member one `<D:response>` lists under `href`.
 fn member(response: &str, href: &str) -> Result<Member> {
     Ok(Member {
         href: codec::xml::unescape(href.trim())?,
-        collection: has(response, "collection"),
-        locked: has(response, "activelock"),
+        collection: content(response, "collection")?.is_some(),
+        locked: content(response, "activelock")?.is_some(),
         stamp: stamp(response)?,
     })
 }
@@ -86,17 +88,16 @@ fn trimmed(mut value: String) -> String {
 ///
 /// # Errors
 ///
-/// The token holds an entity XML does not define.
+/// The token holds an entity XML does not define, or the body is broken or
+/// cut short before it.
 pub fn lock_token(xml: &str) -> Result<Option<String>> {
-    let Some(href) = content(xml, "locktoken").and_then(|token| content(token, "href")) else {
+    let Some(token) = content(xml, "locktoken")? else {
+        return Ok(None);
+    };
+    let Some(href) = content(token, "href")? else {
         return Ok(None);
     };
     Ok(Some(codec::xml::unescape(href.trim())?))
-}
-
-/// Whether a `name` element is there at all, `<D:collection/>` included.
-fn has(xml: &str, name: &str) -> bool {
-    elements(xml, name).next().is_some()
 }
 
 #[cfg(test)]
@@ -143,10 +144,11 @@ mod tests {
         );
         assert_matches!(lock_token("<D:prop/>"), Ok(None));
         assert!(
-            super::members("<D:multistatus><D:response>")
-                .expect("read")
-                .is_empty(),
-            "unclosed"
+            super::members(
+                "<D:multistatus><D:response><D:href>/a</D:href></D:response><D:response>"
+            )
+            .is_err(),
+            "a listing cut short is not all there is"
         );
     }
 }
