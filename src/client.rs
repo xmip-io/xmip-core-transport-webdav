@@ -80,7 +80,7 @@ impl Client {
     /// One request's head, its body `body` written as it is read, and its
     /// response, whatever the status.
     fn exchange_from(&self, request: &Request, body: &dyn Body) -> Result<Response> {
-        let request = request.clone().header("Host", &self.authority);
+        let request = request.clone().header(codec::header::HOST, &self.authority);
         let offer = Offer::Http11;
         self.connections
             .exchange_from(&self.endpoint, self.timeout, offer, &request, body)
@@ -108,7 +108,7 @@ impl Client {
     pub fn find(&self, href: &str) -> Result<Option<Member>> {
         let request = Request::new("PROPFIND", href)
             .header("Depth", "0")
-            .header("Content-Type", "application/xml")
+            .header(codec::header::CONTENT_TYPE, codec::mime::XML)
             .body(PROPFIND);
         let response = self.exchange(&request)?;
         if response.status == 404 {
@@ -122,7 +122,7 @@ impl Client {
     fn propfind(&self, href: &str, depth: &str) -> Result<Vec<Member>> {
         let request = Request::new("PROPFIND", href)
             .header("Depth", depth)
-            .header("Content-Type", "application/xml")
+            .header(codec::header::CONTENT_TYPE, codec::mime::XML)
             .body(PROPFIND);
         let response = self.expect_ok(&request)?;
         let text = String::from_utf8_lossy_owned(response.body);
@@ -143,7 +143,8 @@ impl Client {
     /// Where the collection is not there, somebody holds a lock on it, the
     /// server refused, or `body` could not be read.
     pub fn put(&self, href: &str, body: &dyn Body) -> Result<()> {
-        let request = Request::new("PUT", href).header("Content-Type", "application/octet-stream");
+        let request = Request::new("PUT", href)
+            .header(codec::header::CONTENT_TYPE, codec::mime::OCTET_STREAM);
         judged(self.exchange_from(&request, body)?).map(|_| ())
     }
 
@@ -184,7 +185,7 @@ impl Client {
     pub fn lock(&self, href: &str, held: Duration) -> Result<String> {
         let request = Request::new("LOCK", href)
             .header("Timeout", &format!("Second-{}", held.as_secs().max(1)))
-            .header("Content-Type", "application/xml")
+            .header(codec::header::CONTENT_TYPE, codec::mime::XML)
             .body(LOCK);
         let response = self.expect_ok(&request)?;
         let text = String::from_utf8_lossy(&response.body);

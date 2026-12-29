@@ -154,7 +154,7 @@ impl Session {
             return Ok(None);
         };
         let (event, response) = self.answer(request);
-        let response = response.header("Connection", "keep-alive");
+        let response = response.header(codec::header::CONNECTION, "keep-alive");
         net::http::write_response(&mut self.writer, &response)?;
         Ok(Some(event))
     }
@@ -259,7 +259,10 @@ impl Session {
             self.entry(&mut body, href, Some(&bytes));
         }
         body.push_str("</D:multistatus>");
-        let response = Response::new(207).header("Content-Type", "application/xml; charset=utf-8");
+        let response = Response::new(207).header(
+            codec::header::CONTENT_TYPE,
+            "application/xml; charset=utf-8",
+        );
         (
             Event::Listed(href.to_string()),
             carrying(response, body.into_bytes()),
@@ -310,7 +313,10 @@ impl Session {
         body.push_str("</D:lockdiscovery></D:prop>");
         let response = Response::new(200)
             .header("Lock-Token", &format!("<{token}>"))
-            .header("Content-Type", "application/xml; charset=utf-8");
+            .header(
+                codec::header::CONTENT_TYPE,
+                "application/xml; charset=utf-8",
+            );
         (
             Event::Locked(href.to_string(), token),
             carrying(response, body.into_bytes()),
