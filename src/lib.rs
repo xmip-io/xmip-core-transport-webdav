@@ -148,7 +148,7 @@ impl WebDavTransport {
     /// Where the address asks for TLS, is taken, malformed, or not
     /// permitted.
     pub fn bind(&self) -> Result<(TcpListener, String)> {
-        http::server::listen(&self.collection, &SCHEMES)
+        http::server::listen(&self.collection, &SCHEMES, false)
     }
 
     /// Accept one client on an already-bound listener.
