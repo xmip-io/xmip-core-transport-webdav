@@ -298,6 +298,7 @@ impl Transport for WebDavTransport {
                     return Err(error);
                 }
             };
+            let name = member.href.rsplit('/').next().map(codec::percent::decode);
             let origin = format!("webdav://{}{}", client.authority(), member.href);
             let locked = Locked {
                 client: Arc::clone(&client),
@@ -305,6 +306,7 @@ impl Transport for WebDavTransport {
                 token,
             };
             let body = locked.body();
+            let modified = member.modified;
             // A member the server reports no stamp for cannot be told
             // unchanged: refused, it is taken again.
             let told = locked.acknowledgement();
@@ -312,7 +314,13 @@ impl Transport for WebDavTransport {
                 Some(stamp) => self.refused.remembering(member.href, stamp, told),
                 None => told,
             };
-            arrived.push(Arrived::new(origin, body, told).detected());
+            let one = Arrived::new(origin, body, told)
+                .detected()
+                .written_at(modified);
+            arrived.push(match name {
+                Some(name) => one.named(name),
+                None => one,
+            });
         }
         Ok(arrived)
     }

@@ -21,6 +21,9 @@ pub struct Member {
     /// or else its `getlastmodified` with its `getcontentlength` (RFC 4918
     /// section 15); `None` where the server reported neither.
     pub stamp: Option<String>,
+    /// When it was last written, in nanoseconds since the Unix epoch: its
+    /// `getlastmodified` (RFC 4918 section 15.7), where it reported one.
+    pub modified: Option<i128>,
 }
 
 /// The members of a multistatus body, one per `<D:response>`.
@@ -47,6 +50,9 @@ fn member(response: &str, href: &str) -> Result<Member> {
         collection: content(response, "collection")?.is_some(),
         locked: content(response, "activelock")?.is_some(),
         stamp: stamp(response)?,
+        modified: text(response, "getlastmodified")?
+            .as_deref()
+            .and_then(transport::listed::http_date),
     })
 }
 
@@ -135,6 +141,12 @@ mod tests {
             Some("Sun, 04 Oct 2026 08:00:00 GMT 12"),
             "else when it was written, and how long it is"
         );
+        assert_eq!(
+            written.modified,
+            Some(1_791_100_800_000_000_000),
+            "when it was written"
+        );
+        assert_eq!(locked.modified, None, "not reported");
         let lock = r#"<D:prop xmlns:D="DAV:"><D:lockdiscovery><D:activelock>
             <D:locktoken><D:href>opaquelocktoken:7</D:href></D:locktoken>
             </D:activelock></D:lockdiscovery></D:prop>"#;

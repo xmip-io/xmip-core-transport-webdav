@@ -250,6 +250,7 @@ mod tests {
             collection: false,
             locked: false,
             stamp: None,
+            modified: None,
         };
         assert_eq!(relative(member).href, "/orders/1.edi");
         let bare = Member {
@@ -257,6 +258,7 @@ mod tests {
             collection: true,
             locked: false,
             stamp: None,
+            modified: None,
         };
         assert_eq!(relative(bare).href, "/");
     }
